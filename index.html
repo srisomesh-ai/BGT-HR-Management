@@ -1219,7 +1219,13 @@ function initApp() {
 }
 
 // ── Auto backup to Hostinger ──────────────────────────
-async function _autoBackupToHostinger(today) {
+async function _autoBackupToHostinger(today, manual) {
+  const bkKey = localStorage.getItem('bghr_backup_key') || '';
+  if(!bkKey) {
+    if(manual) showToast('Backup key not set','error');
+    else console.log('[HR] Auto-backup skipped: no backup key on this browser (Admin Tools → Backup Now)');
+    return;
+  }
   try {
     const keys = ['employees','attendance','attComments','salaryAdvances','approvals',
       'commissions','deductions','fieldWork','amendHistory','backDateRequests','leaveRequests',
@@ -1229,16 +1235,26 @@ async function _autoBackupToHostinger(today) {
 
     const resp = await fetch('https://floralwhite-locust-819146.hostingersite.com/save-backup.php', {
       method: 'POST',
-      headers: {'Content-Type':'application/json'},
+      headers: {'Content-Type':'application/json','X-Backup-Key':bkKey},
       body: JSON.stringify(backup)
     });
     const result = await resp.json();
+    if(resp.status === 401) {
+      localStorage.removeItem('bghr_backup_key');
+      showToast('❌ Backup key rejected by server — enter it again via Backup Now','error');
+      return;
+    }
+    if(resp.status === 503) {
+      showToast('❌ Backup not set up on server (backup-key.php missing)','error');
+      return;
+    }
     if(result.ok) {
       localStorage.setItem('bghr_last_backup_date', today);
       console.log('[HR] ✅ Daily backup saved to Hostinger:', result.saved);
       showToast('💾 Daily backup saved to Hostinger','success');
     } else {
-      console.warn('[HR] Backup failed:', result.failed);
+      console.warn('[HR] Backup failed:', result.failed, result.error);
+      if(manual) showToast('❌ Backup failed: '+(result.error||result.failed),'error');
     }
   } catch(e) {
     console.warn('[HR] Backup error:', e.message);
@@ -1246,9 +1262,14 @@ async function _autoBackupToHostinger(today) {
 }
 
 async function manualBackupToHostinger() {
+  if(!localStorage.getItem('bghr_backup_key')) {
+    const k = prompt('Enter the backup key (same as in backup-key.php on Hostinger).\nIt is saved on this browser only.');
+    if(!k || !k.trim()) return;
+    localStorage.setItem('bghr_backup_key', k.trim());
+  }
   showToast('⏳ Saving backup to Hostinger...','info');
   const today = new Date().toISOString().slice(0,10);
-  await _autoBackupToHostinger(today);
+  await _autoBackupToHostinger(today, true);
 }
 
 async function syncToServer() {
