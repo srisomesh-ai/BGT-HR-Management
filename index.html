@@ -958,22 +958,67 @@ body.mobile [data-mob-hide] { display: none !important; }
 
 // ╔══════════════════════════════════════════════════════════════════╗
 // ╔══════════════════════════════════════════════════════════════╗
-// ║  FIREBASE REALTIME DATABASE                                  ║
+// ║  HOSTINGER PHP API — DATA STORAGE (No Firebase)             ║
 // ╚══════════════════════════════════════════════════════════════╝
-const API_URL = null; // Firebase is used for sync — no PHP backend needed
-const FIREBASE_CONFIG={apiKey:"AIzaSyDU3djEfi5Ro1ZpvIWsfXZdXLHZSYH-frY",authDomain:"har-management.firebaseapp.com",databaseURL:"https://har-management-default-rtdb.asia-southeast1.firebasedatabase.app",projectId:"har-management",storageBucket:"har-management.firebasestorage.app",messagingSenderId:"997198905192",appId:"1:997198905192:web:f268e78464f123f2e960dd"};
-const FB_PATH='bghr';
-let _fbDatabase=null,_fbRef=null,_fbReady=false;
+const API_URL = 'api.php'; // Hostinger PHP backend — same folder
 const _cache={};
-function _loadFirebase(){return new Promise(resolve=>{if(_fbReady){resolve();return;}const s1=document.createElement('script');s1.src='https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js';s1.onload=()=>{const s2=document.createElement('script');s2.src='https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js';s2.onload=()=>{try{if(!firebase.apps.length)firebase.initializeApp(FIREBASE_CONFIG);_fbDatabase=firebase.database();_fbRef=_fbDatabase.ref(FB_PATH);_fbReady=true;console.log('[HR] Firebase ready');}catch(e){console.error('[HR]',e.message);}resolve();};document.head.appendChild(s2);};document.head.appendChild(s1);});}
+let _apiReady=false;
+
 const DB={
-  setSync(k,v){_cache[k]=v;try{localStorage.setItem('bghr_'+k,JSON.stringify(v));}catch(e){}if(_fbReady)_fbRef.child(k).set(v).catch(e=>console.warn('[HR] write',k,e.message));},
-  getSync(k){if(_cache[k]!==undefined)return _cache[k];try{const r=localStorage.getItem('bghr_'+k);if(r!=null){_cache[k]=JSON.parse(r);return _cache[k];}}catch(e){}return null;},
-  async loadAll(){if(!_fbReady)return false;try{const snap=await _fbRef.once('value');const data=snap.val()||{};const keys=['employees','attendance','attComments','salaryAdvances','approvals','deductions','fieldWork','amendHistory','backDateRequests','leaveRequests','docApprovals','userPasswords','adminActionLog','empPasswords','empClaims','payslipStatus'];let changed=false;keys.forEach(k=>{const v=data[k];const empty=v===null||v===undefined||(Array.isArray(v)&&v.length===0);if(empty){if(_cache[k]!==undefined){delete _cache[k];try{localStorage.removeItem('bghr_'+k);}catch(e){}changed=true;}}else{if(JSON.stringify(_cache[k])!==JSON.stringify(v)){_cache[k]=v;try{localStorage.setItem('bghr_'+k,JSON.stringify(v));}catch(e){}changed=true;}}});return changed;}catch(e){console.warn('[HR] loadAll',e.message);return false;}},
-  async pushAll(){if(!_fbReady){showToast('Firebase not connected','error');return;}const keys=['employees','attendance','attComments','salaryAdvances','approvals','deductions','fieldWork','amendHistory','backDateRequests','leaveRequests','docApprovals','userPasswords','adminActionLog','empPasswords','empClaims','payslipStatus'];const data={};keys.forEach(k=>{const v=this.getSync(k);if(v!==null)data[k]=v;});try{await _fbRef.update(data);showToast('✅ All data synced to Firebase','success');}catch(e){showToast('❌ Sync failed: '+e.message,'error');}}
+  // Write to cache + PHP API (fire-and-forget, no await needed for UI)
+  setSync(k,v){
+    _cache[k]=v;
+    // SAFETY: never write to server before server data has loaded — prevents wiping data with an empty cache
+    if(!_apiReady){
+      console.warn('[HR] BLOCKED write of',k,'— server data not loaded yet');
+      if(typeof showToast==='function') showToast('⚠️ Not saved — server data not loaded. Refresh the page and try again.','error');
+      return;
+    }
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'set',key:k,value:v})})
+      .then(r=>r.json())
+      .then(r=>{ if(!r.ok){ console.warn('[HR] server refused write',k,r.error); if(typeof showToast==='function') showToast('❌ Server refused save: '+(r.error||''),'error'); } })
+      .catch(e=>console.warn('[HR] write',k,e.message));
+  },
+  getSync(k){
+    if(_cache[k]!==undefined)return _cache[k];
+    return null;
+  },
+  // Load all data from PHP API into cache
+  async loadAll(){
+    try{
+      const resp=await fetch(API_URL+'?action=getall');
+      if(!resp.ok)throw new Error('HTTP '+resp.status);
+      const result=await resp.json();
+      if(!result.ok)throw new Error(result.error||'API error');
+      const data=result.data||{};
+      let changed=false;
+      Object.keys(data).forEach(k=>{
+        if(JSON.stringify(_cache[k])!==JSON.stringify(data[k])){_cache[k]=data[k];changed=true;}
+      });
+      _apiReady=true;
+      console.log('[HR] ✅ Loaded',Object.keys(data).length,'keys from Hostinger');
+      return changed;
+    }catch(e){
+      console.warn('[HR] loadAll error:',e.message);
+      _apiReady=false;
+      return false;
+    }
+  },
+  // Push all cache keys to PHP API in bulk
+  async pushAll(){
+    const keys=['employees','attendance','attComments','salaryAdvances','approvals','commissions','deductions','fieldWork','amendHistory','backDateRequests','leaveRequests','docApprovals','userPasswords','adminActionLog','empPasswords','empClaims','payslipStatus'];
+    const data={};
+    keys.forEach(k=>{const v=this.getSync(k);if(v!==null)data[k]=v;});
+    try{
+      const resp=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'setall',data})});
+      const result=await resp.json();
+      if(result.ok){showToast('✅ All data saved to Hostinger','success');}
+      else{showToast('❌ Save failed: '+(result.error||'unknown'),'error');}
+    }catch(e){showToast('❌ Save failed: '+e.message,'error');}
+  }
 };
-function _startFirebaseListener(){if(!_fbReady)return;const keys=['employees','attendance','attComments','salaryAdvances','approvals','deductions','fieldWork','amendHistory','backDateRequests','leaveRequests','docApprovals','userPasswords','adminActionLog','empPasswords','empClaims','payslipStatus'];_fbRef.on('value',snap=>{const data=snap.val()||{};let changed=false;keys.forEach(k=>{const v=data[k];const empty=v===null||v===undefined||(Array.isArray(v)&&v.length===0);if(empty){if(_cache[k]!==undefined){delete _cache[k];try{localStorage.removeItem('bghr_'+k);}catch(e){}changed=true;}}else{if(JSON.stringify(_cache[k])!==JSON.stringify(v)){_cache[k]=v;try{localStorage.setItem('bghr_'+k,JSON.stringify(v));}catch(e){}changed=true;}}});if(changed&&currentUser&&!window._suppressRender){renderSidebar();const a=document.activeElement;if(!(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.tagName==='SELECT')))renderPage(currentPage);}},e=>console.warn('[HR] listener',e.message));}
-window.addEventListener('storage',e=>{if(!e.key||!e.key.startsWith('bghr_'))return;const k=e.key.replace('bghr_','');try{if(e.newValue!==null)_cache[k]=JSON.parse(e.newValue);}catch(ex){}if(currentUser){clearTimeout(window._syncT);window._syncT=setTimeout(()=>renderSidebar(),600);}});
 
 
 // ╔══════════════════════════════════════════════════════════╗
@@ -1132,10 +1177,25 @@ function logout() {
 // ╔══════════════════════════════════════════════════════════╗
 // ║  APP INIT                                                ║
 // ╚══════════════════════════════════════════════════════════╝
-initDB();
+// ── Bootstrap: load server data FIRST, then seed defaults for missing keys, then allow login ──
+(async function bootstrap() {
+  const loginBtn = document.querySelector('#loginScreen button, #loginScreen .btn-login');
+  const origText = loginBtn ? loginBtn.textContent : '';
+  if(loginBtn){ loginBtn.textContent = 'Connecting to server...'; loginBtn.disabled = true; }
 
-// Auto-start if session was restored
-(function autoStart() {
+  await DB.loadAll();
+
+  if(!_apiReady){
+    if(loginBtn){ loginBtn.textContent = '⚠️ Server offline — Retry'; loginBtn.disabled = false; loginBtn.onclick = ()=>location.reload(); }
+    showToast('⚠️ Cannot reach server (api.php). Check hosting and refresh.','error');
+    return;
+  }
+
+  initDB();   // only fills keys the server does not have yet — writes allowed now that data is loaded
+
+  if(loginBtn){ loginBtn.textContent = origText || 'Sign In'; loginBtn.disabled = false; }
+
+  // Auto-start if session was restored
   if(currentUser) {
     document.getElementById('loginScreen').style.display = 'none';
     document.getElementById('app').style.display = 'block';
@@ -1149,25 +1209,20 @@ function initApp() {
   navigateTo('dashboard');
   setInterval(updateClock, 1000);
   updateClock();
-  _loadFirebase().then(async()=>{
-    if(!_fbReady){showToast('⚠️ Firebase offline','error');return;}
-    const changed=await DB.loadAll();
-    if(changed){renderSidebar();renderPage(currentPage);}
-    _startFirebaseListener();
-    // Auto-backup once per day on login
-    const lastBackup = localStorage.getItem('bghr_last_backup_date');
-    const today = new Date().toISOString().slice(0,10);
-    if(lastBackup !== today) {
-      setTimeout(()=>_autoBackupToHostinger(today), 5000); // 5s after login
-    }
-  });
+  showToast('✅ Data loaded from server','success');
+  // Auto-backup once per day on login
+  const lastBackup = localStorage.getItem('bghr_last_backup_date');
+  const today = new Date().toISOString().slice(0,10);
+  if(lastBackup !== today) {
+    setTimeout(()=>_autoBackupToHostinger(today), 5000); // 5s after login
+  }
 }
 
 // ── Auto backup to Hostinger ──────────────────────────
 async function _autoBackupToHostinger(today) {
   try {
     const keys = ['employees','attendance','attComments','salaryAdvances','approvals',
-      'deductions','fieldWork','amendHistory','backDateRequests','leaveRequests',
+      'commissions','deductions','fieldWork','amendHistory','backDateRequests','leaveRequests',
       'docApprovals','userPasswords','adminActionLog','empPasswords','empClaims','payslipStatus'];
     const backup = {_savedBy: currentUser?.username||'auto'};
     keys.forEach(k => { const v=DB.getSync(k); if(v!==null) backup[k]=v; });
@@ -2097,6 +2152,7 @@ function renderAttHistory() {
       </select>
       <input class="form-input" type="number" style="width:90px;" id="ah-y" value="${year}" onchange="reloadAH()">
       ${isAdmin ? `
+        <button class="btn btn-primary btn-sm" onclick="openBulkAttUpload()" title="Upload attendance for a whole month from a CSV file">📤 Bulk Upload</button>
         <button class="btn btn-danger btn-sm" onclick="openAdminAttReset()" title="Reset attendance entries for re-entry">🗑 Reset Attendance</button>
         <button class="btn btn-secondary btn-sm" onclick="openAdminActionLog()" title="View all admin deletions and resets">📋 Action Log</button>
       ` : ''}
@@ -2107,6 +2163,197 @@ function renderAttHistory() {
 }
 
 function reloadAH() { document.getElementById('ah-body').innerHTML = buildAttHistTable(); requestAnimationFrame(mobileFix); }
+
+// ╔══════════════════════════════════════════════════════════╗
+// ║  BULK ATTENDANCE UPLOAD (Admin) — CSV template → preview → apply
+// ╚══════════════════════════════════════════════════════════╝
+const BULK_ATT_VALID = ['P','H','A','L'];
+let _bulkPreview = null;
+
+function openBulkAttUpload() {
+  const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const selM = parseInt(document.getElementById('ah-m')?.value) || curMY().mn;
+  const selY = parseInt(document.getElementById('ah-y')?.value) || parseInt(curMY().year);
+  _bulkPreview = null;
+  openModal('📤 Bulk Attendance Upload', `
+    <div style="padding:6px 0 12px;">
+      <div style="padding:12px 16px;background:var(--primary-bg);border:1px solid var(--primary-border);border-radius:var(--radius);margin-bottom:16px;font-size:13px;color:var(--primary);line-height:1.6;">
+        <strong>Step 1</strong> — Download the template for the month (existing marks are pre-filled).<br>
+        <strong>Step 2</strong> — Fill cells with <b>P</b> / <b>H</b> / <b>A</b> / <b>L</b> in Excel. Leave blank to keep as-is. Save as CSV.<br>
+        <strong>Step 3</strong> — Upload the CSV, review the preview, then Apply.
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px;">
+        <div class="form-group" style="margin:0;"><label class="form-label">Month</label>
+          <select class="form-input" id="bulk-m" style="width:150px;">${months.map((m,i)=>`<option value="${i+1}" ${i+1===selM?'selected':''}>${m}</option>`).join('')}</select></div>
+        <div class="form-group" style="margin:0;"><label class="form-label">Year</label>
+          <input class="form-input" type="number" id="bulk-y" value="${selY}" style="width:100px;"></div>
+        <button class="btn btn-secondary" onclick="downloadBulkAttTemplate()">⬇ Download Template (CSV)</button>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Upload filled CSV</label>
+        <input class="form-input" type="file" id="bulk-file" accept=".csv,text/csv" onchange="previewBulkAtt(this.files[0])">
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:6px 0 10px;cursor:pointer;">
+        <input type="checkbox" id="bulk-overwrite" onchange="if(_bulkPreview)renderBulkPreview()"> Allow overwriting existing marks (off = only fill blank cells)
+      </label>
+      <div id="bulk-preview"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-primary" id="bulk-apply-btn" disabled onclick="applyBulkAtt()">✅ Apply</button>
+    </div>`, true);
+}
+
+function _bulkMY() {
+  const m = parseInt(document.getElementById('bulk-m').value);
+  const y = parseInt(document.getElementById('bulk-y').value);
+  const days = new Date(y, m, 0).getDate();
+  return {m, y, days, prefix:`${y}-${String(m).padStart(2,'0')}-`};
+}
+
+function _csvCell(s){ s=String(s??''); return /[",\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s; }
+
+function downloadBulkAttTemplate() {
+  const {m,y,days,prefix} = _bulkMY();
+  const emps = (DB.getSync('employees')||[]).filter(e=>e.status==='active');
+  const att  = DB.getSync('attendance')||{};
+  const header = ['EmpID','Name', ...Array.from({length:days},(_,i)=>String(i+1))];
+  const rows = emps.map(e => [e.id, e.name, ...Array.from({length:days},(_,i)=>{
+    const d = prefix+String(i+1).padStart(2,'0'); return (att[d]&&att[d][e.id])||'';
+  })]);
+  const csv = [header,...rows].map(r=>r.map(_csvCell).join(',')).join('\r\n');
+  const blob = new Blob(['﻿'+csv],{type:'text/csv;charset=utf-8'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = `attendance-template-${y}-${String(m).padStart(2,'0')}.csv`; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+  showToast('⬇ Template downloaded — fill it in Excel and save as CSV','success');
+}
+
+function _parseCSV(text) {
+  const rows=[]; let row=[], cell='', q=false;
+  text = text.replace(/^﻿/,'');
+  for (let i=0;i<text.length;i++){
+    const c=text[i];
+    if(q){ if(c==='"'){ if(text[i+1]==='"'){cell+='"';i++;} else q=false; } else cell+=c; }
+    else if(c==='"') q=true;
+    else if(c===','){ row.push(cell); cell=''; }
+    else if(c==='\n'||c==='\r'){ if(c==='\r'&&text[i+1]==='\n') i++; row.push(cell); rows.push(row); row=[]; cell=''; }
+    else cell+=c;
+  }
+  if(cell!==''||row.length){ row.push(cell); rows.push(row); }
+  return rows.filter(r=>r.some(v=>String(v).trim()!==''));
+}
+
+function previewBulkAtt(file) {
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    try {
+      const rows = _parseCSV(ev.target.result);
+      if(rows.length<2) throw new Error('File has no data rows');
+      const {days,prefix} = _bulkMY();
+      const header = rows[0].map(h=>String(h).trim());
+      const idCol = header.findIndex(h=>/^emp\s*id$/i.test(h));
+      if(idCol<0) throw new Error('Header must contain an "EmpID" column');
+      // map day columns: header cell that is a number 1..days
+      const dayCols = {};
+      header.forEach((h,i)=>{ const n=parseInt(h); if(/^\d{1,2}$/.test(h)&&n>=1&&n<=days) dayCols[i]=n; });
+      if(Object.keys(dayCols).length===0) throw new Error('No day columns (1..'+days+') found in header');
+      const emps = DB.getSync('employees')||[];
+      const empIds = new Set(emps.map(e=>e.id));
+      const att = DB.getSync('attendance')||{};
+      const entries=[], invalid=[], unknownEmp=new Set();
+      rows.slice(1).forEach((r,ri)=>{
+        const empId = String(r[idCol]||'').trim().toUpperCase();
+        if(!empId) return;
+        if(!empIds.has(empId)){ unknownEmp.add(empId); return; }
+        Object.entries(dayCols).forEach(([ci,dayN])=>{
+          const raw = String(r[ci]??'').trim().toUpperCase();
+          if(raw==='') return;
+          const date = prefix+String(dayN).padStart(2,'0');
+          if(!BULK_ATT_VALID.includes(raw)){ invalid.push({empId,day:dayN,value:raw}); return; }
+          const oldV = (att[date]&&att[date][empId])||'';
+          entries.push({empId,date,day:dayN,newV:raw,oldV,kind: oldV===''?'new':(oldV===raw?'same':'overwrite')});
+        });
+      });
+      _bulkPreview = {entries,invalid,unknownEmp:[...unknownEmp],rowsRead:rows.length-1,dayCount:Object.keys(dayCols).length};
+      renderBulkPreview();
+    } catch(e) {
+      _bulkPreview=null;
+      document.getElementById('bulk-preview').innerHTML = `<div style="padding:12px 16px;background:var(--red-bg);border:1px solid var(--red-border);border-radius:var(--radius);color:var(--red);font-size:13px;">❌ ${e.message}</div>`;
+      document.getElementById('bulk-apply-btn').disabled = true;
+    }
+  };
+  reader.readAsText(file);
+}
+
+function renderBulkPreview() {
+  const p=_bulkPreview; if(!p) return;
+  const allowOW = document.getElementById('bulk-overwrite').checked;
+  const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const {m,y} = _bulkMY();
+  const nNew = p.entries.filter(e=>e.kind==='new').length;
+  const nOW  = p.entries.filter(e=>e.kind==='overwrite').length;
+  const nSame= p.entries.filter(e=>e.kind==='same').length;
+  const willApply = nNew + (allowOW?nOW:0);
+  const badge=(n,c)=>`<span style="display:inline-block;min-width:34px;text-align:center;padding:2px 8px;border-radius:6px;font-weight:700;background:var(${c}-bg,var(--surface2,#f1f5f9));color:var(${c});border:1px solid var(${c}-border,var(--border))">${n}</span>`;
+  const line=(label,n,c,note='')=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px dashed var(--border);font-size:13px;"><span>${label}${note?` <span style="color:var(--text3);font-size:12px;">${note}</span>`:''}</span>${badge(n,c)}</div>`;
+  let html = `<div class="card card-pad" style="margin-top:4px;">
+    <div style="font-weight:700;margin-bottom:8px;">Preview — ${months[m-1]} ${y}</div>
+    <div style="font-size:12.5px;color:var(--text3);margin-bottom:8px;">Rows read: ${p.rowsRead} employees · ${p.dayCount} day columns</div>
+    ${line('New entries (blank → value)', nNew, '--green')}
+    ${line('Will overwrite existing', allowOW?nOW:0, '--amber', allowOW?'':(nOW?`— ${nOW} skipped (tick "Allow overwriting" to include)`:''))}
+    ${line('Unchanged (same value)', nSame, '--text3')}
+    ${line('Invalid cells (skipped)', p.invalid.length, p.invalid.length?'--red':'--text3')}
+    ${p.unknownEmp.length?line('Unknown EmpIDs (skipped)', p.unknownEmp.length, '--red', p.unknownEmp.join(', ')):''}
+  </div>`;
+  if(p.invalid.length){
+    html += `<div style="margin-top:8px;font-size:12px;color:var(--red);max-height:90px;overflow:auto;">${p.invalid.slice(0,30).map(i=>`${i.empId} day ${i.day}: "${i.value}"`).join(' · ')}${p.invalid.length>30?' …':''}</div>`;
+  }
+  if(allowOW && nOW){
+    const ow=p.entries.filter(e=>e.kind==='overwrite').slice(0,40);
+    html += `<div style="margin-top:8px;font-size:12px;color:var(--amber);max-height:90px;overflow:auto;">Overwrites: ${ow.map(e=>`${e.empId} ${e.day}: ${e.oldV}→${e.newV}`).join(' · ')}${nOW>40?' …':''}</div>`;
+  }
+  html += `<div style="margin-top:12px;font-weight:700;font-size:14px;">${willApply} change${willApply!==1?'s':''} will be saved</div>`;
+  document.getElementById('bulk-preview').innerHTML = html;
+  document.getElementById('bulk-apply-btn').disabled = willApply===0;
+}
+
+function applyBulkAtt() {
+  const p=_bulkPreview; if(!p) return;
+  const allowOW = document.getElementById('bulk-overwrite').checked;
+  const changes = p.entries.filter(e=>e.kind==='new'||(allowOW&&e.kind==='overwrite'));
+  if(!changes.length){ showToast('Nothing to apply','info'); return; }
+  const {m,y} = _bulkMY();
+  window._bulkPending = {changes, allowOW, m, y};
+  requirePasscode('Bulk Attendance Upload', `Save ${changes.length} attendance entries for ${m}/${y}?`, _doApplyBulkAtt);
+}
+
+function _doApplyBulkAtt() {
+  const pend = window._bulkPending; if(!pend) return;
+  if(!_apiReady){ showToast('⚠️ Server data not loaded — refresh and try again','error'); return; }
+  const att = DB.getSync('attendance')||{};
+  if(Object.keys(att).length===0 && (DB.getSync('employees')||[]).length===0){ showToast('⚠️ Data not loaded — aborting to protect existing attendance','error'); return; }
+  const emps = DB.getSync('employees')||[];
+  const ah = DB.getSync('amendHistory')||[];
+  const now = new Date().toISOString();
+  pend.changes.forEach((c,i)=>{
+    if(!att[c.date]) att[c.date]={};
+    att[c.date][c.empId]=c.newV;
+    ah.push({id:'BU'+Date.now()+'-'+i,date:c.date,empId:c.empId,empName:emps.find(e=>e.id===c.empId)?.name||c.empId,oldValue:c.oldV||'—',newValue:c.newV,reason:'Bulk CSV upload',amendedBy:currentUser.username,amendedAt:now,type:'bulk_upload'});
+  });
+  DB.setSync('attendance', att);
+  DB.setSync('amendHistory', ah);
+  const log = DB.getSync('adminActionLog')||[];
+  log.push({id:'ABU'+Date.now(),type:'bulk_att_upload',key:`${pend.y}-${String(pend.m).padStart(2,'0')}`,count:pend.changes.length,overwrite:pend.allowOW,by:currentUser.username,at:now});
+  DB.setSync('adminActionLog', log);
+  window._bulkPending=null; _bulkPreview=null;
+  closeModal();
+  showToast(`✅ ${pend.changes.length} attendance entries saved to server`,'success');
+  const mSel=document.getElementById('ah-m'), ySel=document.getElementById('ah-y');
+  if(mSel) mSel.value=pend.m; if(ySel) ySel.value=pend.y;
+  reloadAH(); renderSidebar();
+}
 
 function showAmendHistory() {
   const history = (DB.getSync('amendHistory')||[]).slice().reverse();
@@ -2256,6 +2503,7 @@ function buildFWTable() {
   let totECTech=0, totECOff=0;
   let totTopperTech=0, totTopperOff=0;
   let totOstAmt=0, totTechEarned=0;
+  let totDevices=0;
 
   const rows = emps.map(e => {
     const d        = monthFW[e.id]||{};
@@ -2265,24 +2513,13 @@ function buildFWTable() {
     const tc       = d.tc||0;       // Tech GPS installations count
     const ost      = d.ost||0;      // Outstation trips
 
-    // BGT001 (owner) — counts devices but earns NO commission, no office pool contribution
-    const NO_COMM_IDS = ['BGT001'];
-    const isNoComm = NO_COMM_IDS.includes(e.id);
-
-    // Individual commission for tech
-    const ecTech   = isNoComm ? 0 : ec * 400;      // ₹400/engcut for tech
-    const ecOff    = isNoComm ? 0 : ec * 100;      // ₹100/engcut for office pool
-    const ostAmt   = isNoComm ? 0 : ost * halfDay; // outstation
-
-    // Topper: tc>=30 activates bonus, but EC devices excluded from ₹100 bonus
-    // pureTC = tc - ec (pure GPS installs only get ₹100)
-    const pureTC       = Math.max(0, tc - ec);
-    const topperTotal  = (!isNoComm && tc >= 30) ? pureTC * 100 : 0;
-    const topperTech   = Math.round(topperTotal * 0.70);
-    const topperOff    = Math.round(topperTotal * 0.30);
-
-    const techEarned   = ecTech + topperTech + ostAmt;
-    const officeShare  = ecOff + topperOff;
+    // All commission maths lives in calcFWComm() — rule (EC inclusive/separate) chosen per month
+    const C = calcFWComm(e.id, d, m, y, mName);
+    const isNoComm = C.isNoComm;
+    const ecTech = C.ecTech, ecOff = C.ecOff, ostAmt = C.ostAmt;
+    const pureTC = C.bonusTC, topperTotal = C.topTotal, topperTech = C.topTech, topperOff = C.topOff;
+    const techEarned = C.techEarned, officeShare = C.officeShare;
+    totDevices    += C.devices;
 
     // Accumulate totals — counts always included, commission skipped for NO_COMM_IDS
     totMT          += mt;
@@ -2299,8 +2536,9 @@ function buildFWTable() {
     return {e, d, halfDay, mt, ec, tc, ost, ecTech, topperTotal, topperTech, ostAmt, techEarned, officeShare};
   });
 
-  // tc already includes ec per Rule 10 — total is mt + tc only
-  const totalGPS     = totMT + totTechCount;
+  // totalGPS: old rule = mt + tc (tc includes ec); new rule (Nov 2026+) = mt + ec + tc
+  const fwRule = fwRuleFor(m, y, mName);
+  const totalGPS     = totDevices;
   const officeActive = totalGPS > 200;
 
   // Total office pool
@@ -2331,7 +2569,7 @@ function buildFWTable() {
       📋 <strong>Commission Rules:</strong> &nbsp;&nbsp;
       🧲 <strong>Magnet:</strong> Count only — no commission &nbsp;|&nbsp;
       ⚙️ <strong>Eng/Cut:</strong> ₹500/unit → Tech ₹400 + Office ₹100 &nbsp;|&nbsp;
-      💻 <strong>Tech GPS (≥30):</strong> ₹100 × count → Tech 70% + Office 30% &nbsp;|&nbsp;
+      💻 <strong>Tech GPS (≥30):</strong> ₹100 × count → Tech 70% + Office 30% ${fwRule==='ecSeparate' ? '<em>(EC counted separately — never in Tech GPS)</em>' : '<em>(Tech count includes EC; bonus on Tech − EC)</em>'} &nbsp;|&nbsp;
       🚗 <strong>Outstation:</strong> trips × (salary ÷ days ÷ 2) &nbsp;|&nbsp;
       <span style="color:${officeActive?'var(--green)':'var(--red);'};">
         👥 Office bonus: ${officeActive?`✅ ACTIVE (${totalGPS} > 200 installs)` : `⚠️ INACTIVE (${totalGPS}/200 installs)`}
@@ -2356,7 +2594,7 @@ function buildFWTable() {
             <th style="${cs}background:#dcfce7;border-bottom:2px solid var(--border2);">⚙️ Eng/Cut<br><span style="font-size:9px;font-weight:400;">count</span></th>
             <th style="${cs}background:#dcfce7;border-right:2px solid #16a34a;border-bottom:2px solid var(--border2);">Tech ₹<br><span style="font-size:9px;font-weight:400;">auto ₹400×</span></th>
             <!-- Tech GPS -->
-            <th style="${cs}background:#dbeafe;border-bottom:2px solid var(--border2);">💻 Tech GPS<br><span style="font-size:9px;font-weight:400;">installs count</span></th>
+            <th style="${cs}background:#dbeafe;border-bottom:2px solid var(--border2);">💻 Tech GPS<br><span style="font-size:9px;font-weight:400;">${fwRule==='ecSeparate' ? 'installs count (excl. EC)' : 'installs count (incl. EC)'}</span></th>
             <th style="${cs}background:#dbeafe;border-bottom:2px solid var(--border2);">Topper ₹<br><span style="font-size:9px;font-weight:400;">≥30: ₹100×count</span></th>
             <th style="${cs}background:#dbeafe;border-right:2px solid #2563eb;border-bottom:2px solid var(--border2);">Tech 70%<br><span style="font-size:9px;font-weight:400;">₹</span></th>
             <!-- Outstation -->
@@ -2428,7 +2666,7 @@ function buildFWTable() {
             <td style="padding:12px 16px;border-right:2px solid var(--border2);">
               <div style="font-size:13px;font-weight:800;">TOTALS</div>
               <div style="font-size:11px;color:var(--text3);margin-top:2px;">Total GPS: <strong style="color:var(--primary);">${totalGPS}</strong></div>
-              <div style="font-size:11px;color:var(--text3);">MT:${totMT} + EC:${totEC} + Tech:${totTechCount}</div>
+              <div style="font-size:11px;color:var(--text3);">${fwRule==='ecSeparate' ? `MT:${totMT} + EC:${totEC} + Tech:${totTechCount}` : `MT:${totMT} + Tech:${totTechCount} (incl. EC:${totEC})`}</div>
             </td>
             <td style="text-align:center;padding:10px 8px;background:#fefce8;border-right:2px solid #ca8a04;font-family:var(--mono);">${totMT}</td>
             <td style="text-align:center;padding:10px 8px;background:#f0fdf4;font-family:var(--mono);">${totEC}</td>
@@ -2857,15 +3095,11 @@ function recalcFWRow(empId, key, workDays, halfDay) {
   const tc  = vals[2]||0;
   const ost = vals[3]||0;
 
-  const NO_COMM_IDS = ['BGT001'];
-  const isNoComm = NO_COMM_IDS.includes(empId);
-
-  const ecTech     = isNoComm ? 0 : ec * 400;
-  const pureTC     = Math.max(0, tc - ec); // EC excluded from ₹100 bonus
-  const topTotal   = (!isNoComm && tc >= 30) ? pureTC * 100 : 0;
-  const topTech    = Math.round(topTotal * 0.70);
-  const ostAmt     = isNoComm ? 0 : ost * halfDay;
-  const techEarned = ecTech + topTech + ostAmt; // mt has no commission, BGT001 has no commission
+  const _kp = key.split('-'); const _mN = _kp[0], _yy = parseInt(_kp[1]), _mm = MONTH_NAMES_FULL.indexOf(_mN);
+  const C = calcFWComm(empId, {mt,ec,tc,ost}, _mm, _yy, _mN);
+  const isNoComm = C.isNoComm;
+  const ecTech = C.ecTech, pureTC = C.bonusTC, topTotal = C.topTotal, topTech = C.topTech, ostAmt = C.ostAmt;
+  const techEarned = C.techEarned;
 
   const set = (id, html, color) => {
     const el = document.getElementById(id+'-'+empId);
@@ -2937,22 +3171,20 @@ function _applyFWCommissions(key) {
 
   let totalGPS=0, totMagOff=0, totECOff=0, totTopOff=0;
   // tc already includes ec devices per Rule 10 — count mt+tc only
-  Object.entries(mFW).forEach(([k,d])=>{ if(!k.startsWith('_')) totalGPS+=(d.mt||0)+(d.tc||0); });
+  Object.entries(mFW).forEach(([k,d])=>{ if(!k.startsWith('_')) totalGPS+=calcFWComm(k, d, m, y, mName).devices; });
   const officeActive = totalGPS > 200;
 
   const NO_COMM_IDS = ['BGT001']; // Owner — counts GPS but no commission
   Object.entries(mFW).forEach(([empId,d]) => {
     if(empId.startsWith('_')) return;
     const e = emps.find(x=>x.id===empId); if(!e) return;
-    const isNoComm = NO_COMM_IDS.includes(empId);
+    const C = calcFWComm(empId, d, m, y, mName);
+    const isNoComm = C.isNoComm;
     const halfDay = 300; // Fixed ₹300 per outstation trip
-    const mt=d.mt||0, ec=d.ec||0, tc=d.tc||0, ost=d.ost||0;
+    const mt=C.mt, ec=C.ec, tc=C.tc, ost=C.ost;
     // Skip all commission calculation for NO_COMM_IDS
     if(isNoComm) return;
-    const pureTC   = Math.max(0, tc - ec); // EC excluded from ₹100 bonus
-    const topTotal = tc>=30 ? pureTC*100 : 0;
-    const topTech  = Math.round(topTotal*0.70);
-    const topOff   = Math.round(topTotal*0.30);
+    const pureTC = C.bonusTC, topTotal = C.topTotal, topTech = C.topTech, topOff = C.topOff;
     totECOff  += ec*100;
     totTopOff += topOff;
     const earned = ec*400 + topTech + ost*halfDay;
@@ -2966,6 +3198,7 @@ function _applyFWCommissions(key) {
   }
 
   if(!fw[key]) fw[key]={};
+  fw[key]._calcRule=fwRuleFor(m, y, mName);   // freeze the rule this month was approved under
   fw[key]._status='approved_admin'; fw[key]._approvedBy=currentUser.username; fw[key]._approvedAt=new Date().toISOString();
   DB.setSync('fieldWork',fw);
   DB.setSync('commissions',comm);
@@ -3067,22 +3300,22 @@ function renderAdminTools() {
     <div class="page-actions">
       <button class="btn btn-primary btn-sm" onclick="downloadBackup()">💾 Download Backup</button>
       <button class="btn btn-secondary btn-sm" onclick="openRestoreModal()">📂 Restore from File</button>
-      <button class="btn btn-secondary btn-sm" onclick="openFirebaseRestoreModal()">☁️ Pull from Firebase</button>
+      <button class="btn btn-secondary btn-sm" onclick="openServerRefreshModal()">🔄 Refresh from Server</button>
     </div>
   </div>
   <div class="page-body" style="padding-top:8px;">
 
-    <!-- FIREBASE SYNC STATUS -->
+    <!-- SERVER SYNC STATUS -->
     <div class="card card-pad" style="margin-bottom:20px;border-left:4px solid var(--green);">
-      <div class="card-title">☁️ Firebase Sync — Data Sharing Across All Devices</div>
+      <div class="card-title">🖥️ Hostinger Server — Data Storage</div>
       <div style="padding:12px 16px;background:var(--green-bg);border:1px solid var(--green-border);border-radius:var(--radius);margin-bottom:14px;">
-        <strong>✅ Firebase connected — data synced across all devices in real-time.</strong><br>
-        <span style="font-size:13px;color:var(--text2);">All attendance, payroll and employee data is stored securely in Firebase and shared instantly across all devices.</span>
+        <strong>✅ Data stored on Hostinger server — no Firebase, no data loss.</strong><br>
+        <span style="font-size:13px;color:var(--text2);">All attendance, payroll and employee data is saved securely on Hostinger's PHP/file backend and shared across all devices.</span>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
-        <button class="btn btn-primary btn-sm" onclick="DB.pushAll()">☁️ Force Push to Firebase</button>
-        <button class="btn btn-secondary btn-sm" onclick="DB.loadAll().then(()=>{renderSidebar();renderPage(currentPage);showToast('Refreshed from Firebase ✓','success');})">🔄 Pull from Firebase</button>
-        <button class="btn btn-success btn-sm" onclick="manualBackupToHostinger()">💾 Backup to Hostinger Now</button>
+        <button class="btn btn-primary btn-sm" onclick="DB.pushAll()">☁️ Force Save to Server</button>
+        <button class="btn btn-secondary btn-sm" onclick="DB.loadAll().then(()=>{renderSidebar();renderPage(currentPage);showToast('Refreshed from Server ✓','success');})">🔄 Refresh from Server</button>
+        <button class="btn btn-success btn-sm" onclick="manualBackupToHostinger()">💾 Backup Now</button>
       </div>
     </div>
     <div class="card card-pad" style="margin-bottom:20px;border-left:4px solid var(--red);">
@@ -3953,10 +4186,7 @@ function buildSalaryHistory(empId) {
             if(comm[k]?.[empId]) tc+=comm[k][empId];
             if(ded[k]?.[empId])  td+=ded[k][empId];
           }
-          const paidDays2   = p + Math.floor(h/2);
-          const absentDays2 = Math.max(0, 30 - paidDays2);
-          const absentDed2  = Math.round(absentDays2 * (e.salary/30));
-          const earned      = e.salary - absentDed2;
+          const { divisor: div2, paidDays: paidDays2, absentDays: absentDays2, absentDed: absentDed2, earned } = calcSalaryDays(e, num, y, m, p, h);
           const pf  = e.pfApplicable ? Math.round((e.basicSalary||e.salary/2)*0.12) : 0;
           const esic= e.esicApplicable ? Math.round(earned*0.0075) : 0;
           const mNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
@@ -3973,7 +4203,7 @@ function buildSalaryHistory(empId) {
           const net = e.salary+tc-absentDed2-pf-esic-td-adv;
           return `<tr>
             <td style="font-weight:600;">${label}</td>
-            <td>${paidDays2}P / ${absentDays2}A</td>
+            <td>${paidDays2}P / ${absentDays2}A <span style="color:var(--text3);font-size:11px;">of ${div2}</span></td>
             <td style="font-family:var(--mono);">₹${fmtN(earned)}</td>
             <td style="font-family:var(--mono);color:var(--green);">${tc>0?'₹'+fmtN(tc):'—'}</td>
             <td style="font-family:var(--mono);color:var(--red);">${total_ded>0?'₹'+fmtN(total_ded):'—'}</td>
@@ -4288,10 +4518,7 @@ function buildPayrollTable() {
       if(comm[k]?.[e.id]) tc+=comm[k][e.id];
       if(ded[k]?.[e.id])  td+=ded[k][e.id];
     }
-    const paidDays   = p + Math.floor(h/2);
-    const absentDays = a + (h%2);
-    const absentDed  = Math.round(absentDays * (e.salary/30));
-    const earned     = e.salary - absentDed;
+    const { divisor, paidDays, absentDays, absentDed, earned } = calcSalaryDays(e, m, y, mName, p, h);
     const pf   = e.pfApplicable ? Math.round((e.basicSalary||e.salary/2)*0.12) : 0;
     const esic = e.esicApplicable ? Math.round(earned*0.0075) : 0;
     // One-time advance: full amount deducted in the specified month
@@ -4314,7 +4541,7 @@ function buildPayrollTable() {
     const totalDed = pf + esic + td + adv;
     const net = e.salary + tc - absentDed - pf - esic - td - adv;
     grandGross+=gross; grandDed+=totalDed; grandNet+=net;
-    return {e,p,h,a,paidDays,absentDays,absentDed,earned,tc,td,pf,esic,adv,gross,totalDed,net,days};
+    return {e,p,h,a,paidDays,absentDays,absentDed,earned,tc,td,pf,esic,adv,gross,totalDed,net,days,divisor};
   });
 
   const canOverride = currentUser.role==='accounts'||currentUser.role==='admin';
@@ -4331,7 +4558,7 @@ function buildPayrollTable() {
         <tbody>
           ${rows.map(r=>`<tr>
             <td><div class="td-name">${r.e.name}</div><div class="td-code">${r.e.id}</div></td>
-            <td style="font-family:var(--mono);font-size:12px;">${r.paidDays} P / ${r.absentDays} A</td>
+            <td style="font-family:var(--mono);font-size:12px;">${r.paidDays} P / ${r.absentDays} A <span style="color:var(--text3);">/ ${r.divisor}</span></td>
             <td>
               <span style="color:var(--green);font-size:12px;font-weight:700;">${r.p}P</span>
               <span style="color:var(--amber);font-size:12px;"> ${r.h}H</span>
@@ -4399,16 +4626,14 @@ function renderLeaveRequestsAdmin() {
 
     // ── Auto-mark attendance as L for approved leave dates ──
     const req = all[idx];
-    if(req.fromDate && _fbReady) {
-      DB.loadAll().then(()=>{
-        const att  = DB.getSync('attendance')||{};
-        const attDates = Object.keys(att);
-        // Safety: only write if we have substantial attendance data loaded
-        if(attDates.length === 0) {
-          console.warn('[HR] Skipping attendance mark — attendance data not loaded, preventing data loss');
-          showToast('⚠️ Leave approved but attendance not auto-marked — Firebase not ready. Please mark manually.','info');
-          return;
-        }
+    if(req.fromDate) {
+      const att  = DB.getSync('attendance')||{};
+      const attDates = Object.keys(att);
+      // Safety: only write if we have substantial attendance data loaded
+      if(attDates.length === 0) {
+        console.warn('[HR] Skipping attendance mark — attendance data not loaded, preventing data loss');
+        showToast('⚠️ Leave approved but attendance not auto-marked — data not loaded. Please mark manually.','info');
+      } else {
         const from = new Date(req.fromDate);
         const to   = new Date(req.toDate||req.fromDate);
         for(let d=new Date(from); d<=to; d.setDate(d.getDate()+1)) {
@@ -4418,7 +4643,7 @@ function renderLeaveRequestsAdmin() {
         }
         DB.setSync('attendance', att);
         showToast('✅ Attendance marked as Leave for approved dates','success');
-      });
+      }
     }
 
     renderSidebar(); renderPage('leave_requests'); showToast('✅ Leave approved and attendance updated','success');
@@ -4838,7 +5063,7 @@ function saveAdvPayment(advId) {
   const note = document.getElementById('adv-proof-note')?.value?.trim();
   if(!file){ showToast('Please select a screenshot file','error'); return; }
 
-  const maxSize = 2 * 1024 * 1024; // 2MB limit for Firebase storage
+  const maxSize = 2 * 1024 * 1024; // 2MB limit for server storage
   if(file.size > maxSize){ showToast('File too large. Max 2MB.','error'); return; }
 
   const reader = new FileReader();
@@ -5008,6 +5233,80 @@ function renderPayslipPage() {
 }
 
 // ── Shared salary calculator — same logic as buildPayslipHTML ──
+// ╔══════════════════════════════════════════════════════════╗
+// ║  SALARY DAY-RULE — single source of truth                ║
+// ║  legacy30 : salary ÷ 30, absent = 30 − paidDays          ║
+// ║  calendar : salary ÷ actual month days (28/29/30/31)     ║
+// ║  Calendar rule applies from Aug 2026, EXCEPT payslips    ║
+// ║  already locked/paid under the old rule (they keep it).  ║
+// ╚══════════════════════════════════════════════════════════╝
+const CALENDAR_RULE_FROM = { y: 2026, m: 8 };
+const MONTH_NAMES_FULL = ['','January','February','March','April','May','June','July','August','September','October','November','December'];
+
+function salaryRuleFor(empId, m, y, mName) {
+  m = parseInt(m); y = parseInt(y);
+  if (!mName) mName = MONTH_NAMES_FULL[m];
+  if (y < CALENDAR_RULE_FROM.y || (y === CALENDAR_RULE_FROM.y && m < CALENDAR_RULE_FROM.m)) return 'legacy30';
+  const st = (DB.getSync('payslipStatus')||{})[`${empId}-${mName}-${y}`];
+  if (st && (st.status === 'locked' || st.status === 'paid')) return st.calcRule || 'legacy30';
+  return 'calendar';
+}
+
+// p = full presents, h = half-days.  Returns every day-related figure used by payroll.
+function calcSalaryDays(e, m, y, mName, p, h) {
+  m = parseInt(m); y = parseInt(y);
+  const monthDays  = new Date(y, m, 0).getDate();
+  const rule       = salaryRuleFor(e.id, m, y, mName);
+  const divisor    = rule === 'calendar' ? monthDays : 30;
+  const paidDays   = p + Math.floor(h/2);                 // odd half-day → absent
+  const absentDays = Math.max(0, divisor - paidDays);      // L, A, unmarked, odd half → absent
+  const perDay     = (e.salary||0) / divisor;
+  const absentDed  = Math.round(absentDays * perDay);
+  const earned     = (e.salary||0) - absentDed;
+  return { rule, monthDays, divisor, paidDays, absentDays, perDay, absentDed, earned };
+}
+
+// ╔══════════════════════════════════════════════════════════╗
+// ║  FIELD-WORK COMMISSION RULE — single source of truth     ║
+// ║  ecInclusive : Tech GPS count INCLUDES EC installs (old) ║
+// ║                ≥30 checked on tc; ₹100 bonus on tc − ec  ║
+// ║  ecSeparate  : Tech GPS count EXCLUDES EC (Nov 2026+)    ║
+// ║                EC is its own count like Magnet; ≥30 and  ║
+// ║                ₹100 bonus on Tech GPS only; EC earns only║
+// ║                ₹400 tech + ₹100 office, never the bonus  ║
+// ║  Months already approved under the old rule keep it.     ║
+// ╚══════════════════════════════════════════════════════════╝
+const EC_SEPARATE_FROM = { y: 2026, m: 11 };
+const FW_NO_COMM_IDS   = ['BGT001'];   // owner: devices count, zero commission
+
+function fwRuleFor(m, y, mName) {
+  m = parseInt(m); y = parseInt(y);
+  if (!mName) mName = MONTH_NAMES_FULL[m];
+  if (y < EC_SEPARATE_FROM.y || (y === EC_SEPARATE_FROM.y && m < EC_SEPARATE_FROM.m)) return 'ecInclusive';
+  const monthFW = (DB.getSync('fieldWork')||{})[`${mName}-${y}`] || {};
+  if (monthFW._status === 'approved_admin') return monthFW._calcRule || 'ecInclusive';
+  return 'ecSeparate';
+}
+
+// d = the employee's fieldWork entry for the month ({mt, ec, tc, ost}); returns every commission figure.
+function calcFWComm(empId, d, m, y, mName) {
+  d = d || {};
+  const mt = d.mt||0, ec = d.ec||0, tc = d.tc||0, ost = d.ost||0;
+  const rule      = fwRuleFor(m, y, mName);
+  const isNoComm  = FW_NO_COMM_IDS.includes(empId);
+  const bonusTC   = rule === 'ecSeparate' ? tc : Math.max(0, tc - ec);  // installs that earn ₹100
+  const qualifies = !isNoComm && tc >= 30;                               // old rule: tc includes EC; new: tech only
+  const ecTech    = isNoComm ? 0 : ec * 400;
+  const ecOff     = isNoComm ? 0 : ec * 100;
+  const topTotal  = qualifies ? bonusTC * 100 : 0;
+  const topTech   = Math.round(topTotal * 0.70);
+  const topOff    = Math.round(topTotal * 0.30);
+  const ostAmt    = isNoComm ? 0 : ost * 300;
+  const devices   = rule === 'ecSeparate' ? mt + ec + tc : mt + tc;      // toward the >200 office gate
+  return { rule, mt, ec, tc, ost, bonusTC, qualifies, isNoComm, ecTech, ecOff, topTotal, topTech, topOff, ostAmt,
+           techEarned: ecTech + topTech + ostAmt, officeShare: ecOff + topOff, devices };
+}
+
 function calcNetSalary(e, m, y, mName) {
   const att  = DB.getSync('attendance')||{};
   const comm = DB.getSync('commissions')||{};
@@ -5022,22 +5321,14 @@ function calcNetSalary(e, m, y, mName) {
     if(comm[k]?.[e.id]) tc+=comm[k][e.id];
     if(ded[k]?.[e.id])  td+=ded[k][e.id];
   }
-  const paidDays   = p + Math.floor(h/2);
-  const absentDays = Math.max(0, 30 - paidDays);
-  const absentDed  = Math.round(absentDays * (e.salary/30));
+  const { paidDays, absentDays, absentDed } = calcSalaryDays(e, m, y, mName, p, h);
   const fw     = DB.getSync('fieldWork')||{};
   const fwData = (fw[`${mName}-${y}`]||{})[e.id]||{};
-  const NO_COMM_IDS = ['BGT001'];
-  const isNoComm = NO_COMM_IDS.includes(e.id);
-  const fwEC  = fwData.ec||0;
-  const fwTC  = fwData.tc||0;
-  const fwOST = fwData.ost||0;
-  const pureTC   = Math.max(0, fwTC - fwEC);
-  const ecComm   = isNoComm ? 0 : fwEC * 400;
-  const topTotal = (!isNoComm && fwTC >= 30) ? pureTC * 100 : 0;
-  const topTech  = Math.round(topTotal * 0.70);
-  const ostComm  = isNoComm ? 0 : fwOST * 300;
-  const fwTotal  = ecComm + topTech + ostComm;
+  const C = calcFWComm(e.id, fwData, m, y, mName);
+  const isNoComm = C.isNoComm;
+  const fwEC = C.ec, fwTC = C.tc, fwOST = C.ost, pureTC = C.bonusTC;
+  const ecComm = C.ecTech, topTotal = C.topTotal, topTech = C.topTech, ostComm = C.ostAmt;
+  const fwTotal  = C.techEarned;
   const grossEarnings = (e.salary - absentDed) + fwTotal;
   const pf   = e.pfApplicable   ? Math.round((e.basicSalary||e.salary/2)*0.12) : 0;
   const esic = e.esicApplicable ? Math.round(grossEarnings*0.0075) : 0;
@@ -5338,7 +5629,8 @@ function genPayslips() {
 function lockSlip(empId, mName, y) {
   const key = `${empId}-${mName}-${y}`;
   const st  = DB.getSync('payslipStatus')||{};
-  st[key]   = {status:'locked', lockedBy:currentUser.username, lockedAt:new Date().toISOString().slice(0,10)};
+  const _ruleAtLock = salaryRuleFor(empId, MONTH_NAMES_FULL.indexOf(mName), y, mName);
+  st[key]   = {status:'locked', lockedBy:currentUser.username, lockedAt:new Date().toISOString().slice(0,10), calcRule:_ruleAtLock};
   window._suppressRender = true;
   DB.setSync('payslipStatus', st);
   setTimeout(()=>{ window._suppressRender = false; }, 3000);
@@ -5436,19 +5728,16 @@ function confirmSlipPaid(empId, mName, y, netAmt) {
   }
   const fw = DB.getSync('fieldWork')||{};
   const fwData = (fw[`${mName}-${y}`]||{})[empId]||{};
-  const NO_COMM_IDS_P = ['BGT001'];
-  const isNoCom = NO_COMM_IDS_P.includes(empId);
-  const _pureTC  = Math.max(0,(fwData.tc||0)-(fwData.ec||0));
-  const ecComm  = isNoCom ? 0 : (fwData.ec||0)*400;
-  const topTech = isNoCom ? 0 : Math.round(((fwData.tc||0)>=30?_pureTC*100:0)*0.70);
-  const ostComm = isNoCom ? 0 : (fwData.ost||0)*300;
-  const fwTotal = ecComm+topTech+ostComm;
-  const paidDays = p+Math.floor(h/2);
-  const absentDays = Math.max(0,30-paidDays);
-  const netSalary = (emp.salary||0) + fwTotal - Math.round(absentDays*((emp.salary||0)/30));
+  const _C = calcFWComm(empId, fwData, mn, y, mName);
+  const ecComm = _C.ecTech, topTech = _C.topTech, ostComm = _C.ostAmt;
+  const fwTotal = _C.techEarned;
+  const _ruleAtPay = salaryRuleFor(empId, mn, y, mName);   // decide BEFORE status becomes 'paid'
+  const { absentDed: _absDed } = calcSalaryDays(emp, mn, y, mName, p, h);
+  const netSalary = (emp.salary||0) + fwTotal - _absDed;
 
   st[key] = {
     status:      'paid',
+    calcRule:    st[key]?.calcRule || _ruleAtPay,
     lockedBy:    st[key]?.lockedBy||currentUser.username,
     lockedAt:    st[key]?.lockedAt||new Date().toISOString().slice(0,10),
     paidBy:      currentUser.username,
@@ -5496,14 +5785,8 @@ function buildPayslipHTML(e,m,y,mName,slipStatus) {
     if(comm[k]?.[e.id]) tc+=comm[k][e.id];
     if(ded[k]?.[e.id])  td+=ded[k][e.id];
   }
-  // Salary base is always 30 days
-  // paidDays = full presents + complete half-day pairs (2 halves = 1 day)
-  // absentDays = 30 - paidDays (covers unmarked, A, L, odd half-day, 31-day months)
-  const paidDays   = p + Math.floor(h/2);
-  const absentDays = Math.max(0, 30 - paidDays);
-  const perDay      = e.salary / 30;
-  const absentDed   = Math.round(absentDays * perDay);
-  const basicEarned = e.salary - absentDed;
+  // Day rule (legacy ÷30 or calendar ÷ month days) decided centrally in calcSalaryDays()
+  const { rule, monthDays, divisor, paidDays, absentDays, perDay, absentDed, earned: basicEarned } = calcSalaryDays(e, m, y, mName, p, h);
 
   // ── Field Work Commission breakdown ──────────────────────
   const fw     = DB.getSync('fieldWork')||{};
@@ -5514,14 +5797,14 @@ function buildPayslipHTML(e,m,y,mName,slipStatus) {
   const fwTC   = fwData.tc||0;   // Tech GPS
   const fwOST  = fwData.ost||0;  // Outstation trips
 
-  const NO_COMM_IDS = ['BGT001'];
-  const isNoComm  = NO_COMM_IDS.includes(e.id);
-  const pureTC    = Math.max(0, fwTC - fwEC);            // EC excluded from ₹100 bonus
-  const ecComm    = isNoComm ? 0 : fwEC * 400;           // ₹400 per eng/cut
-  const topTotal  = (!isNoComm && fwTC >= 30) ? pureTC * 100 : 0; // ≥30 bonus on pure GPS only
-  const topTech   = Math.round(topTotal * 0.70);         // 70% to tech
-  const ostComm   = isNoComm ? 0 : fwOST * 300;         // ₹300 fixed per trip
-  const fwTotal   = ecComm + topTech + ostComm;          // total field commission
+  const C = calcFWComm(e.id, fwData, m, y, mName);     // rule-aware (EC inclusive/separate)
+  const isNoComm  = C.isNoComm;
+  const pureTC    = C.bonusTC;                            // installs that earn the ₹100 bonus
+  const ecComm    = C.ecTech;                             // ₹400 per eng/cut
+  const topTotal  = C.topTotal;
+  const topTech   = C.topTech;                            // 70% to tech
+  const ostComm   = C.ostAmt;                             // ₹300 fixed per trip
+  const fwTotal   = C.techEarned;                         // total field commission
 
   // totalComm from fieldWork only — tc (commissions DB) is same data, don't add twice
   const totalComm = fwTotal;
@@ -5589,7 +5872,7 @@ function buildPayslipHTML(e,m,y,mName,slipStatus) {
         <div class="ps-ef"><div class="ps-ef-l">PF Number</div><div class="ps-ef-v" style="font-family:var(--mono);">${e.pfNumber||'N/A'}</div></div>
       </div>
       <div class="ps-days">
-        <div class="ps-day"><div class="ps-day-n" style="color:#0d9e6a;">${paidDays}</div><div class="ps-day-l">Present Days</div></div>
+        <div class="ps-day"><div class="ps-day-n" style="color:#0d9e6a;">${paidDays}</div><div class="ps-day-l">Present Days <span style="opacity:.6;">· of ${divisor}</span></div></div>
         <div class="ps-day"><div class="ps-day-n" style="color:#d63b3b;">${absentDays}</div><div class="ps-day-l">Absent Days</div></div>
       </div>
       ${(fwEC>0||fwTC>0||fwOST>0||fwMT>0)?`
@@ -5764,8 +6047,7 @@ function renderReports() {
           <tbody>
             ${stats.map(({e,p,h,a,l,pay,comments,gpsCount})=>{
               const pct = days>0?Math.round(pay*100/days):0;
-              const absDR = a + (h%2);
-              const net = Math.round(e.salary - absDR*(e.salary/30));
+              const net = calcSalaryDays(e, mn, year, month, p, h).earned;
               const col = pct>=80?'var(--green)':pct>=60?'var(--amber)':'var(--red)';
               return `<tr>
                 <td><div class="td-name">${e.name}</div><div class="td-code">${e.id}</div></td>
@@ -5868,7 +6150,7 @@ function exportMonthlyExcel() {
 
   // ── Sheet 1: Attendance Summary ──
   const attRows = [
-    ['Employee ID','Name','Designation','Department','Present','Half Day','Absent','Leave','Payable Days','Att %','Net Salary Estimate','Comments']
+    ['Employee ID','Name','Designation','Department','Present','Half Day','Absent (marked)','Leave','Month Days','Paid Days','Absent Days (deducted)','Per Day Rate','Net Salary Estimate','Comments']
   ];
   emps.forEach(e => {
     let p=0,h=0,a=0,l=0; const cmts=[];
@@ -5879,11 +6161,8 @@ function exportMonthlyExcel() {
       const c=(attComments[k]||{})[e.id];
       if(c) cmts.push(`${k.slice(5)}: ${c}`);
     }
-    const paidDaysR   = p + Math.floor(h/2);
-    const absentDaysR = a + (h%2);
-    const absentDedR  = Math.round(absentDaysR * (e.salary/30));
-    const net = e.salary - absentDedR;
-    attRows.push([e.id, e.name, e.designation, e.department||'', p, h, a, l, paidDaysR, absentDaysR, net, cmts.join(' | ')]);
+    const sd = calcSalaryDays(e, m, y, month, p, h);
+    attRows.push([e.id, e.name, e.designation, e.department||'', p, h, a, l, sd.divisor, sd.paidDays, sd.absentDays, Math.round(sd.perDay), sd.earned, cmts.join(' | ')]);
   });
 
   // ── Sheet 2: Field Work & Commission ──
@@ -5894,13 +6173,10 @@ function exportMonthlyExcel() {
     const d = mFW[e.id]||{};
     const halfDay = 300; // Fixed ₹300 per outstation trip
     const mt=d.mt||0, ec=d.ec||0, tc=d.tc||0, ost=d.ost||0;
-    const NO_COMM_IDS_X = ['BGT001'];
-    const isNoCX    = NO_COMM_IDS_X.includes(e.id);
-    const pureTC_x  = Math.max(0, tc - ec);
-    const topTotal  = (!isNoCX && tc>=30) ? pureTC_x*100 : 0;
-    const topTech   = Math.round(topTotal*0.70);
-    const ostAmt    = isNoCX ? 0 : ost*halfDay;
-    const techEarned= isNoCX ? 0 : ec*400+topTech+ostAmt; // mt: no commission, BGT001: no commission
+    const CX = calcFWComm(e.id, d, m, y, month);
+    const topTech   = CX.topTech;
+    const ostAmt    = CX.ostAmt;
+    const techEarned= CX.techEarned; // mt: no commission, BGT001: no commission
     const totalComm = monthComm[e.id]||techEarned;
     const netPayable= e.salary+totalComm;
     fwRows.push([e.id, e.name, e.designation, mt, ec, tc, ost, ostAmt, topTech, totalComm, e.salary, netPayable]);
@@ -6099,8 +6375,8 @@ function checkPasscode() {
 // ── BACKUP ──────────────────────────────────────────────
 function downloadBackup() {
   const keys = ['employees','attendance','attComments','salaryAdvances','approvals',
-    'deductions','fieldWork','amendHistory','backDateRequests','leaveRequests','docApprovals',
-    'userPasswords','adminActionLog','empPasswords','empClaims'];
+    'commissions','deductions','fieldWork','amendHistory','backDateRequests','leaveRequests','docApprovals',
+    'userPasswords','adminActionLog','empPasswords','empClaims','payslipStatus'];
   const backup = {
     _meta: { createdAt: new Date().toISOString(), createdBy: currentUser.username, version: '1.0' }
   };
@@ -6145,8 +6421,8 @@ function doRestore() {
       const data = JSON.parse(ev.target.result);
       if(!data || typeof data !== 'object') throw new Error('Invalid backup file');
       const keys = ['employees','attendance','attComments','salaryAdvances','approvals',
-        'deductions','fieldWork','amendHistory','backDateRequests','leaveRequests','docApprovals',
-        'userPasswords','adminActionLog','empPasswords','empClaims'];
+        'commissions','deductions','fieldWork','amendHistory','backDateRequests','leaveRequests','docApprovals',
+        'userPasswords','adminActionLog','empPasswords','empClaims','payslipStatus'];
       keys.forEach(k => { if(data[k] !== undefined) DB.setSync(k, data[k]); });
       closeModal();
       showToast(`✅ Restore complete — data from ${data._meta?.createdAt?.slice(0,10)||'backup'} loaded`,'success');
@@ -6158,32 +6434,31 @@ function doRestore() {
   reader.readAsText(file);
 }
 
-function openFirebaseRestoreModal() {
-  openModal('☁️ Pull from Firebase', `
+function openServerRefreshModal() {
+  openModal('🔄 Refresh from Server', `
     <div style="padding:6px 0 12px;">
       <div style="padding:12px 16px;background:var(--primary-bg);border:1px solid var(--primary-border);border-radius:var(--radius);margin-bottom:16px;font-size:13px;color:var(--primary);">
-        This will pull the latest data from Firebase and overwrite your local cache.
+        This will reload the latest data from Hostinger server and refresh your view.
       </div>
       <div class="form-group">
         <label class="form-label">Enter Admin Passcode</label>
-        <input class="form-input" type="password" id="fbpull-passcode" placeholder="••••••" maxlength="10" autocomplete="off">
+        <input class="form-input" type="password" id="srvpull-passcode" placeholder="••••••" maxlength="10" autocomplete="off">
       </div>
     </div>
     <div class="modal-footer">
       <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-      <button class="btn btn-primary" onclick="doFirebasePull()">☁️ Pull Now</button>
+      <button class="btn btn-primary" onclick="doServerRefresh()">🔄 Refresh Now</button>
     </div>`);
 }
 
-async function doFirebasePull() {
-  const passcode = document.getElementById('fbpull-passcode')?.value;
+async function doServerRefresh() {
+  const passcode = document.getElementById('srvpull-passcode')?.value;
   if(passcode !== DANGER_PASSCODE) { showToast('❌ Incorrect passcode','error'); return; }
   closeModal();
-  showToast('⏳ Pulling from Firebase...','info');
-  await _loadFirebase();
+  showToast('⏳ Loading from Server...','info');
   const changed = await DB.loadAll();
   renderSidebar(); renderPage(currentPage);
-  showToast(changed ? '✅ Data refreshed from Firebase' : 'ℹ️ Already up to date','success');
+  showToast(changed ? '✅ Data refreshed from Server' : 'ℹ️ Already up to date','success');
 }
 
 

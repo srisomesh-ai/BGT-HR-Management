@@ -950,21 +950,64 @@ body.mobile [data-mob-hide] { display: none !important; }
 <script>
 
 // ══════════════════════════════════════════
-// FIREBASE + DB LAYER
+// HOSTINGER PHP API — DB LAYER (No Firebase)
 // ══════════════════════════════════════════
-const FIREBASE_CONFIG={apiKey:"AIzaSyDU3djEfi5Ro1ZpvIWsfXZdXLHZSYH-frY",authDomain:"har-management.firebaseapp.com",databaseURL:"https://har-management-default-rtdb.asia-southeast1.firebasedatabase.app",projectId:"har-management",storageBucket:"har-management.firebasestorage.app",messagingSenderId:"997198905192",appId:"1:997198905192:web:f268e78464f123f2e960dd"};
-const FB_PATH='bghr';
-let _fbDatabase=null,_fbRef=null,_fbReady=false;
+const API_URL = 'api.php'; // Hostinger PHP backend — same folder
 const _cache={};
-function _loadFirebase(){return new Promise(resolve=>{if(_fbReady){resolve();return;}const s1=document.createElement('script');s1.src='https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js';s1.onload=()=>{const s2=document.createElement('script');s2.src='https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js';s2.onload=()=>{try{if(!firebase.apps.length)firebase.initializeApp(FIREBASE_CONFIG);_fbDatabase=firebase.database();_fbRef=_fbDatabase.ref(FB_PATH);_fbReady=true;console.log('[HR] Firebase ready');}catch(e){console.error('[HR]',e.message);}resolve();};document.head.appendChild(s2);};document.head.appendChild(s1);});}
+let _apiReady=false;
+
 const DB={
-  setSync(k,v){_cache[k]=v;try{localStorage.setItem('bghr_'+k,JSON.stringify(v));}catch(e){}if(_fbReady)_fbRef.child(k).set(v).catch(e=>console.warn('[HR] write',k,e.message));},
-  getSync(k){if(_cache[k]!==undefined)return _cache[k];try{const r=localStorage.getItem('bghr_'+k);if(r!=null){_cache[k]=JSON.parse(r);return _cache[k];}}catch(e){}return null;},
-  async loadAll(){if(!_fbReady)return false;try{const snap=await _fbRef.once('value');const data=snap.val()||{};const keys=['employees','attendance','attComments','salaryAdvances','approvals','commissions','deductions','fieldWork','amendHistory','backDateRequests','leaveRequests','docApprovals','userPasswords','adminActionLog','empPasswords','empClaims','payslipStatus'];let changed=false;keys.forEach(k=>{const v=data[k];const empty=v===null||v===undefined||(Array.isArray(v)&&v.length===0);if(empty){if(_cache[k]!==undefined){delete _cache[k];try{localStorage.removeItem('bghr_'+k);}catch(e){}changed=true;}}else{if(JSON.stringify(_cache[k])!==JSON.stringify(v)){_cache[k]=v;try{localStorage.setItem('bghr_'+k,JSON.stringify(v));}catch(e){}changed=true;}}});return changed;}catch(e){console.warn('[HR] loadAll',e.message);return false;}},
-  async pushAll(){if(!_fbReady){showToast('Firebase not connected','error');return;}const keys=['employees','attendance','attComments','salaryAdvances','approvals','commissions','deductions','fieldWork','amendHistory','backDateRequests','leaveRequests','docApprovals','userPasswords','adminActionLog','empPasswords','empClaims','payslipStatus'];const data={};keys.forEach(k=>{const v=this.getSync(k);if(v!==null)data[k]=v;});try{await _fbRef.update(data);showToast('✅ All data synced to Firebase','success');}catch(e){showToast('❌ Sync failed: '+e.message,'error');}}
+  setSync(k,v){
+    _cache[k]=v;
+    // SAFETY: never write to server before server data has loaded
+    if(!_apiReady){
+      console.warn('[HR] BLOCKED write of',k,'— server data not loaded yet');
+      if(typeof showToast==='function') showToast('⚠️ Not saved — server data not loaded. Refresh and try again.','error');
+      return;
+    }
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'set',key:k,value:v})})
+      .then(r=>r.json())
+      .then(r=>{ if(!r.ok){ console.warn('[HR] server refused write',k,r.error); if(typeof showToast==='function') showToast('❌ Server refused save: '+(r.error||''),'error'); } })
+      .catch(e=>console.warn('[HR] write',k,e.message));
+  },
+  getSync(k){
+    if(_cache[k]!==undefined)return _cache[k];
+    return null;
+  },
+  async loadAll(){
+    try{
+      const resp=await fetch(API_URL+'?action=getall');
+      if(!resp.ok)throw new Error('HTTP '+resp.status);
+      const result=await resp.json();
+      if(!result.ok)throw new Error(result.error||'API error');
+      const data=result.data||{};
+      let changed=false;
+      Object.keys(data).forEach(k=>{
+        if(JSON.stringify(_cache[k])!==JSON.stringify(data[k])){_cache[k]=data[k];changed=true;}
+      });
+      _apiReady=true;
+      console.log('[HR] ✅ Loaded',Object.keys(data).length,'keys from Hostinger');
+      return changed;
+    }catch(e){
+      console.warn('[HR] loadAll error:',e.message);
+      _apiReady=false;
+      return false;
+    }
+  },
+  async pushAll(){
+    const keys=['employees','attendance','attComments','salaryAdvances','approvals','commissions','deductions','fieldWork','amendHistory','backDateRequests','leaveRequests','docApprovals','userPasswords','adminActionLog','empPasswords','empClaims','payslipStatus'];
+    const data={};
+    keys.forEach(k=>{const v=this.getSync(k);if(v!==null)data[k]=v;});
+    try{
+      const resp=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'setall',data})});
+      const result=await resp.json();
+      if(result.ok){showToast('✅ All data saved to Hostinger','success');}
+      else{showToast('❌ Save failed: '+(result.error||'unknown'),'error');}
+    }catch(e){showToast('❌ Save failed: '+e.message,'error');}
+  }
 };
-function _startFirebaseListener(){if(!_fbReady)return;const keys=['employees','attendance','attComments','salaryAdvances','approvals','commissions','deductions','fieldWork','amendHistory','backDateRequests','leaveRequests','docApprovals','userPasswords','adminActionLog','empPasswords','empClaims','payslipStatus'];_fbRef.on('value',snap=>{const data=snap.val()||{};let changed=false;keys.forEach(k=>{const v=data[k];const empty=v===null||v===undefined||(Array.isArray(v)&&v.length===0);if(empty){if(_cache[k]!==undefined){delete _cache[k];try{localStorage.removeItem('bghr_'+k);}catch(e){}changed=true;}}else{if(JSON.stringify(_cache[k])!==JSON.stringify(v)){_cache[k]=v;try{localStorage.setItem('bghr_'+k,JSON.stringify(v));}catch(e){}changed=true;}}});if(changed&&currentUser){renderSidebar();const a=document.activeElement;if(!(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.tagName==='SELECT')))renderPage(currentPage);}},e=>console.warn('[HR] listener',e.message));}
-window.addEventListener('storage',e=>{if(!e.key||!e.key.startsWith('bghr_'))return;const k=e.key.replace('bghr_','');try{if(e.newValue!==null)_cache[k]=JSON.parse(e.newValue);}catch(ex){}if(currentUser){clearTimeout(window._syncT);window._syncT=setTimeout(()=>renderSidebar(),600);}});
 
 
 // ╔══════════════════════════════════════════════════════════╗
@@ -985,11 +1028,11 @@ function doLogin() {
   const p = document.getElementById('loginPass').value;
   if(!u || !p){ showToast('Enter your Employee ID and password','error'); return; }
 
-  // If employees not in cache yet, load from Firebase then retry
+  // If employees not in cache yet, load from server then retry
   if(!DB.getSync('employees') || (DB.getSync('employees')||[]).length === 0) {
     const btn = document.querySelector('.btn-login');
     if(btn){ btn.textContent = 'Loading...'; btn.disabled = true; }
-    _loadFirebase().then(()=>DB.loadAll()).then(()=>{
+    DB.loadAll().then(()=>{
       if(btn){ btn.textContent = 'Sign In →'; btn.disabled = false; }
       _doLoginCheck(u, p);
     });
@@ -1240,6 +1283,63 @@ document.addEventListener('keydown', e => { if(e.key==='Escape') closeModal(); }
 // ══════════════════════════════════════════
 // PAYSLIP
 // ══════════════════════════════════════════
+// ── Salary day-rule (mirrors admin panel — keep in sync) ──
+// legacy30: salary ÷ 30 · calendar: salary ÷ actual month days. Calendar from Aug 2026,
+// except payslips already locked/paid under legacy (they keep the rule they were paid with).
+const CALENDAR_RULE_FROM = { y: 2026, m: 8 };
+const MONTH_NAMES_FULL = ['','January','February','March','April','May','June','July','August','September','October','November','December'];
+function salaryRuleFor(empId, m, y, mName) {
+  m = parseInt(m); y = parseInt(y);
+  if (!mName) mName = MONTH_NAMES_FULL[m];
+  if (y < CALENDAR_RULE_FROM.y || (y === CALENDAR_RULE_FROM.y && m < CALENDAR_RULE_FROM.m)) return 'legacy30';
+  const st = (DB.getSync('payslipStatus')||{})[`${empId}-${mName}-${y}`];
+  if (st && (st.status === 'locked' || st.status === 'paid')) return st.calcRule || 'legacy30';
+  return 'calendar';
+}
+function calcSalaryDays(e, m, y, mName, p, h) {
+  m = parseInt(m); y = parseInt(y);
+  const monthDays  = new Date(y, m, 0).getDate();
+  const rule       = salaryRuleFor(e.id, m, y, mName);
+  const divisor    = rule === 'calendar' ? monthDays : 30;
+  const paidDays   = p + Math.floor(h/2);
+  const absentDays = Math.max(0, divisor - paidDays);
+  const perDay     = (e.salary||0) / divisor;
+  const absentDed  = Math.round(absentDays * perDay);
+  const earned     = (e.salary||0) - absentDed;
+  return { rule, monthDays, divisor, paidDays, absentDays, perDay, absentDed, earned };
+}
+
+// ── Field-work commission rule (mirrors admin panel — keep in sync) ──
+// ecInclusive: Tech GPS count includes EC (old) · ecSeparate: EC is its own count, Tech GPS excludes it (Nov 2026+).
+// Months already approved under the old rule keep it.
+const EC_SEPARATE_FROM = { y: 2026, m: 11 };
+const FW_NO_COMM_IDS   = ['BGT001'];
+function fwRuleFor(m, y, mName) {
+  m = parseInt(m); y = parseInt(y);
+  if (!mName) mName = MONTH_NAMES_FULL[m];
+  if (y < EC_SEPARATE_FROM.y || (y === EC_SEPARATE_FROM.y && m < EC_SEPARATE_FROM.m)) return 'ecInclusive';
+  const monthFW = (DB.getSync('fieldWork')||{})[`${mName}-${y}`] || {};
+  if (monthFW._status === 'approved_admin') return monthFW._calcRule || 'ecInclusive';
+  return 'ecSeparate';
+}
+function calcFWComm(empId, d, m, y, mName) {
+  d = d || {};
+  const mt = d.mt||0, ec = d.ec||0, tc = d.tc||0, ost = d.ost||0;
+  const rule      = fwRuleFor(m, y, mName);
+  const isNoComm  = FW_NO_COMM_IDS.includes(empId);
+  const bonusTC   = rule === 'ecSeparate' ? tc : Math.max(0, tc - ec);
+  const qualifies = !isNoComm && tc >= 30;
+  const ecTech    = isNoComm ? 0 : ec * 400;
+  const ecOff     = isNoComm ? 0 : ec * 100;
+  const topTotal  = qualifies ? bonusTC * 100 : 0;
+  const topTech   = Math.round(topTotal * 0.70);
+  const topOff    = Math.round(topTotal * 0.30);
+  const ostAmt    = isNoComm ? 0 : ost * 300;
+  const devices   = rule === 'ecSeparate' ? mt + ec + tc : mt + tc;
+  return { rule, mt, ec, tc, ost, bonusTC, qualifies, isNoComm, ecTech, ecOff, topTotal, topTech, topOff, ostAmt,
+           techEarned: ecTech + topTech + ostAmt, officeShare: ecOff + topOff, devices };
+}
+
 function buildPayslipHTML(e,m,y,mName,slipStatus) {
   const att  = DB.getSync('attendance')||{};
   const comm = DB.getSync('commissions')||{};
@@ -1256,14 +1356,7 @@ function buildPayslipHTML(e,m,y,mName,slipStatus) {
     if(comm[k]?.[e.id]) tc+=comm[k][e.id];
     if(ded[k]?.[e.id])  td+=ded[k][e.id];
   }
-  // Salary base is always 30 days
-  // paidDays = full presents + complete half-day pairs (2 halves = 1 day)
-  // absentDays = 30 - paidDays (covers unmarked, A, L, odd half-day, 31-day months)
-  const paidDays   = p + Math.floor(h/2);
-  const absentDays = Math.max(0, 30 - paidDays);
-  const perDay      = e.salary / 30;
-  const absentDed   = Math.round(absentDays * perDay);
-  const basicEarned = e.salary - absentDed;
+  const { rule, monthDays, divisor, paidDays, absentDays, perDay, absentDed, earned: basicEarned } = calcSalaryDays(e, m, y, mName, p, h);
 
   // ── Field Work Commission breakdown ──────────────────────
   const fw     = DB.getSync('fieldWork')||{};
@@ -1274,11 +1367,12 @@ function buildPayslipHTML(e,m,y,mName,slipStatus) {
   const fwTC   = fwData.tc||0;   // Tech GPS
   const fwOST  = fwData.ost||0;  // Outstation trips
 
-  const ecComm    = fwEC * 400;                          // ₹400 per eng/cut
-  const topTotal  = fwTC >= 30 ? fwTC * 100 : 0;        // ≥30 units bonus
-  const topTech   = Math.round(topTotal * 0.70);         // 70% to tech
-  const ostComm   = fwOST * 300;                         // ₹300 fixed per trip
-  const fwTotal   = ecComm + topTech + ostComm;          // total field commission
+  const C = calcFWComm(e.id, fwData, m, y, mName);     // same rule-aware maths as admin payslip
+  const ecComm    = C.ecTech;                             // ₹400 per eng/cut
+  const topTotal  = C.topTotal;                           // ≥30 bonus (EC inclusive/separate per month rule)
+  const topTech   = C.topTech;                            // 70% to tech
+  const ostComm   = C.ostAmt;                             // ₹300 fixed per trip
+  const fwTotal   = C.techEarned;                         // total field commission
 
   // totalComm from fieldWork only — tc (commissions DB) is same data, don't add twice
   const totalComm = fwTotal;
@@ -1346,7 +1440,7 @@ function buildPayslipHTML(e,m,y,mName,slipStatus) {
         <div class="ps-ef"><div class="ps-ef-l">PF Number</div><div class="ps-ef-v" style="font-family:var(--mono);">${e.pfNumber||'N/A'}</div></div>
       </div>
       <div class="ps-days">
-        <div class="ps-day"><div class="ps-day-n" style="color:#0d9e6a;">${paidDays}</div><div class="ps-day-l">Present Days</div></div>
+        <div class="ps-day"><div class="ps-day-n" style="color:#0d9e6a;">${paidDays}</div><div class="ps-day-l">Present Days <span style="opacity:.6;">· of ${divisor}</span></div></div>
         <div class="ps-day"><div class="ps-day-n" style="color:#d63b3b;">${absentDays}</div><div class="ps-day-l">Absent Days</div></div>
       </div>
       ${(fwEC>0||fwTC>0||fwOST>0||fwMT>0)?`
@@ -1473,7 +1567,7 @@ function renderEmpHome(){
   let p=0,h=0,a=0,l=0;
   for(let d=1;d<=days;d++){const k=`${year}-${mPad}-${String(d).padStart(2,'0')}`;const s=(att[k]||{})[e.id]||'';if(s==='P')p++;else if(s==='H')h++;else if(s==='A')a++;else if(s==='L')l++;}
   const payDays=Math.floor(p+h*0.5);
-  const earned=Math.round((e.salary/30)*payDays);
+  const earned=Math.round(payDays*calcSalaryDays(e,mn,year,month,p,h).perDay);
   const todaySt=(att[today]||{})[e.id]||'';
   const advP=(DB.getSync('salaryAdvances')||[]).filter(x=>x.empId===e.id&&x.status==='pending').length;
   const lvP=(DB.getSync('leaveRequests')||[]).filter(x=>x.empId===e.id&&x.status==='pending').length;
@@ -1514,7 +1608,7 @@ function renderEmpAttendance(){
   let p=0,h=0,a=0,l=0,rows=[];
   for(let d=1;d<=days;d++){const k=`${selY}-${mPad}-${String(d).padStart(2,'0')}`;const s=(att[k]||{})[e.id]||'';if(s==='P')p++;else if(s==='H')h++;else if(s==='A')a++;else if(s==='L')l++;rows.push({d,k,s,dow:['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][new Date(selY,selM-1,d).getDay()],isFuture:k>today});}
   const payDays=Math.floor(p+h*0.5);
-  const earned=Math.round((e.salary/30)*payDays);
+  const earned=Math.round(payDays*calcSalaryDays(e,selM,selY,MN[selM],p,h).perDay);
   let mOpts='',yOpts='';
   for(let i=1;i<=12;i++)mOpts+=`<option value="${i}" ${i===selM?'selected':''}>${MN[i]}</option>`;
   for(let y=now.getFullYear();y>=now.getFullYear()-2;y--)yOpts+=`<option value="${y}" ${y===selY?'selected':''}>${y}</option>`;
@@ -1596,10 +1690,10 @@ function renderEmpCommission(){
   const mFW=fw[`${MN[selM]}-${selY}`]||{};
   const d=mFW[e.id]||{};
   const wDays=new Date(selY,selM,0).getDate();
-  const halfDay=Math.round(e.salary/wDays/2);
-  const mt=d.mt||0,ec=d.ec||0,tc=d.tc||0,ost=d.ost||0;
-  const topTech=Math.round((tc>=30?tc*100:0)*0.70);
-  const total=ec*400+topTech+ost*halfDay;
+  const C=calcFWComm(e.id,d,selM,selY,MN[selM]);
+  const mt=C.mt,ec=C.ec,tc=C.tc,ost=C.ost;
+  const topTech=C.topTech;
+  const total=C.techEarned;
   const fwSt=mFW._status||'draft';
   let mOpts='',yOpts='';
   for(let i=1;i<=12;i++)mOpts+=`<option value="${i}" ${i===selM?'selected':''}>${MN[i]}</option>`;
@@ -1614,9 +1708,9 @@ function renderEmpCommission(){
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px;">
       ${[['🧲 Magnet GPS',mt+' units','Count only — no commission','var(--text3)','var(--bg2)'],
-         ['⚙️ Eng/Cut',ec+' units','₹'+fmtN(ec*400)+' earned','var(--green)','var(--green-bg)'],
-         ['💻 Tech GPS',tc+' installs',tc>=30?'₹'+fmtN(tc*100)+' (you get 70%)':'Need 30+ for bonus','var(--purple)',tc>=30?'#f5f3ff':'var(--bg2)'],
-         ['🚗 Outstation',ost+' trips','₹'+fmtN(ost*halfDay)+' earned','var(--orange)','var(--amber-bg)']].map(([lbl,v,sub,col,bg])=>`<div class="card card-pad" style="background:${bg};"><div style="font-size:11px;font-weight:700;color:var(--text3);margin-bottom:4px;">${lbl}</div><div style="font-size:18px;font-weight:800;color:${col};">${v}</div><div style="font-size:11px;color:var(--text3);margin-top:2px;">${sub}</div></div>`).join('')}
+         ['⚙️ Eng/Cut',ec+' units','₹'+fmtN(C.ecTech)+' earned','var(--green)','var(--green-bg)'],
+         ['💻 Tech GPS',tc+' installs'+(C.rule==='ecInclusive'&&ec?' (incl. '+ec+' EC)':''),C.qualifies?'₹'+fmtN(C.topTotal)+' (you get 70%)':'Need 30+ for bonus','var(--purple)',C.qualifies?'#f5f3ff':'var(--bg2)'],
+         ['🚗 Outstation',ost+' trips','₹'+fmtN(C.ostAmt)+' earned','var(--orange)','var(--amber-bg)']].map(([lbl,v,sub,col,bg])=>`<div class="card card-pad" style="background:${bg};"><div style="font-size:11px;font-weight:700;color:var(--text3);margin-bottom:4px;">${lbl}</div><div style="font-size:18px;font-weight:800;color:${col};">${v}</div><div style="font-size:11px;color:var(--text3);margin-top:2px;">${sub}</div></div>`).join('')}
     </div>
     <div class="card card-pad" style="background:var(--green-bg);border-left:4px solid var(--green);margin-bottom:12px;">
       <div style="font-size:12px;color:var(--text3);">Total Commission — ${MN[selM]} ${selY}</div>
@@ -1866,9 +1960,7 @@ async function initApp() {
     </div>
     <style>@keyframes spin{to{transform:rotate(360deg)}}</style>`;
   try {
-    await _loadFirebase();
     await DB.loadAll();
-    _startFirebaseListener();
     updateClock();
     setInterval(updateClock, 30000);
     renderSidebar();
@@ -1895,12 +1987,10 @@ window.addEventListener('DOMContentLoaded', async () => {
       return;
     } catch(e) {}
   }
-  // Pre-load Firebase — show subtle status on button
+  // Pre-load data from Hostinger server — show subtle status on button
   const btn = document.querySelector('.btn-login');
   if(btn){ btn.textContent = 'Connecting...'; btn.disabled = true; }
-  await _loadFirebase();
   await DB.loadAll();
-  _startFirebaseListener();
   if(btn){ btn.textContent = 'Sign In →'; btn.disabled = false; }
 });
 

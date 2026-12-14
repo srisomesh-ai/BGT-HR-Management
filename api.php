@@ -132,6 +132,7 @@ function handleSet($key, $value) {
     if (empty($key)) jsonError('Invalid key', 400);
 
     $file = DATA_DIR . $key . '.json';
+    guardAgainstDataLoss($key, $file, $value);
     $json = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
 
     // Atomic write via temp file
@@ -160,6 +161,7 @@ function handleSetAll($data) {
         if (empty($key)) continue;
 
         $file = DATA_DIR . $key . '.json';
+        if (!guardAgainstDataLoss($key, $file, $value, false)) { $errors[] = $key . ' (blocked: would shrink data)'; continue; }
         $json = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
         $tmp  = $file . '.tmp.' . getmypid();
 
@@ -177,6 +179,47 @@ function handleSetAll($data) {
 // ══════════════════════════════════════════
 // HELPERS
 // ══════════════════════════════════════════
+
+/**
+ * DATA-LOSS GUARD
+ * 1. Before overwriting, save a copy of the old file to data/history/<key>-<timestamp>.json
+ *    (keeps the last 20 versions per key — every overwrite is recoverable).
+ * 2. Refuse a write that would shrink a non-trivial dataset by more than 50%
+ *    (e.g. attendance going from 160 dates to 0). Blocks the exact bug that
+ *    wiped attendance in Firebase. Override with ?force=1 if truly intended.
+ */
+function guardAgainstDataLoss($key, $file, $newValue, $fatal = true) {
+    if (!file_exists($file)) return true;
+    $oldRaw = @file_get_contents($file);
+    if ($oldRaw === false) return true;
+    $oldVal = json_decode($oldRaw, true);
+
+    $count = function($v) { return is_array($v) ? count($v) : (($v === null || $v === '') ? 0 : 1); };
+    $oldN = $count($oldVal);
+    $newN = $count($newValue);
+
+    $force = isset($_GET['force']) && $_GET['force'] == '1';
+    if (!$force && $oldN >= 10 && $newN < ($oldN * 0.5)) {
+        $msg = "BLOCKED: '$key' currently has $oldN entries; new value has only $newN. Refusing to overwrite (data-loss guard).";
+        error_log('[BGHR] ' . $msg);
+        if ($fatal) jsonError($msg, 409);
+        return false;
+    }
+
+    // Keep history copy of old version
+    $histDir = DATA_DIR . 'history/';
+    if (!is_dir($histDir)) @mkdir($histDir, 0755, true);
+    if (is_dir($histDir) && $oldRaw !== $newValue) {
+        @file_put_contents($histDir . $key . '-' . date('Ymd-His') . '.json', $oldRaw);
+        // prune to last 20 per key
+        $files = glob($histDir . $key . '-*.json');
+        if ($files && count($files) > 20) {
+            sort($files);
+            foreach (array_slice($files, 0, count($files) - 20) as $f) @unlink($f);
+        }
+    }
+    return true;
+}
 
 /**
  * Sanitize key — only allow alphanumeric, dash, underscore
